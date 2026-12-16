@@ -1,0 +1,9 @@
+<resources>
+    <!-- Warm paper base so the window never flashes white/grey on launch. -->
+    <style name="Theme.TapeDeck" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">#F6EFE3</item>
+        <item name="android:statusBarColor">#F6EFE3</item>
+        <item name="android:navigationBarColor">#F6EFE3</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>
