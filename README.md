@@ -23,6 +23,22 @@ automatically, one song at a time:
 Originals are backed up before any file is touched, and the whole run can
 be undone from the Log screen.
 
+### Run scopes (v1.1)
+
+The same pipeline, four ways to aim it:
+
+- **Whole library** — the big RUN button.
+- **Single song** — ⋮ menu on any song → *Fix this song* (poster, lyrics,
+  tags for just that track), then its individual result.
+- **Selected songs** — *Select songs* (or long-press) → tick any songs →
+  *RUN selected (N)*.
+- **Whole folder** — *Folders* view groups phone + SD-card folders with
+  song counts; *Run folder* processes every song in that folder, and
+  tapping a folder lists its songs.
+
+Every scope shows the same live checklist and ends in the same result log,
+scoped to what was run.
+
 The design is a cassette J-card: warm cream paper, charcoal ink, burnt-orange
 record accent, muted teal. Handcrafted, not template.
 
@@ -38,7 +54,47 @@ record accent, muted teal. Handcrafted, not template.
 
 The workflow uses JDK 17 and Gradle 8.9, generates the Gradle wrapper in CI
 (the wrapper jar is a binary and is not committed), then runs
-`./gradlew assembleDebug`.
+`./gradlew assembleRelease` signed with the stable keystore committed at
+`keystore/tapedeck-release.p12`, unlocked by repository secrets (falling
+back to `assembleDebug` if those secrets are absent).
+
+## OTA updates
+
+Every build also publishes a **GitHub Release** tagged `v<versionName>`
+with the APK attached as `TapeDeck-v<versionName>.apk` (re-running a build
+refreshes the release and replaces the asset with `--clobber`).
+
+In the app, TapeDeck checks for updates on launch (at most once a day) and
+from **Library → Check for updates**. If a newer release exists it shows
+the release notes, downloads the APK with progress, and hands it to the
+Android installer (you confirm the install; Android may first ask you to
+allow installs from TapeDeck).
+
+**Stable signing.** Android only installs an update over an existing app
+when both APKs are signed with the same key, and each GitHub Actions runner
+would otherwise mint a fresh debug key. So CI builds the **release** APK
+signed with one long-lived keystore: the password-protected PKCS12 file
+itself is committed at `keystore/tapedeck-release.p12`, while its strong
+random password and key alias live only in repository secrets
+(`TAPEDECK_KEYSTORE_PASSWORD`, `TAPEDECK_KEY_ALIAS`) — **never commit the
+password**. The workflow passes them to Gradle via `KEYSTORE_PATH` /
+`KEYSTORE_PASSWORD` / `KEY_ALIAS` / `KEY_PASSWORD` environment variables
+(PKCS12 uses one password for store and key). Local builds without those
+variables are unaffected (debug build, unsigned release). If the secrets
+or the keystore file are missing, CI falls back to the debug APK.
+
+> **First signed install:** the very first OTA-capable install must be this
+> signed build. If an older debug-signed TapeDeck is already on the phone,
+> Android may refuse to install over it — uninstall the old build once,
+> install the signed APK, and every OTA update after that installs over it
+> normally.
+
+> **Note:** `Zorin16/tape-deck` was made **public** on 2026-12-16 exactly
+> so OTA can download Release APKs without login (a private repo returns
+> 404 to unauthenticated checks). If the repo is ever made private again,
+> in-app updates will report that plainly and do nothing. To ship an update
+> phones will pick up, bump `versionCode`/`versionName` in
+> `app/build.gradle.kts` before pushing.
 
 ## Build locally
 
@@ -114,7 +170,7 @@ app/src/main/java/app/tapedeck/
 .github/workflows/build.yml
 ```
 
-## Known limitations (v1)
+## Known limitations
 
 - MP3 writing only; FLAC/M4A/Opus are identified and flagged, not written.
 - Lyrics are embedded as enhanced/line LRC in USLT; the original TTML is
@@ -124,7 +180,12 @@ app/src/main/java/app/tapedeck/
 - Free providers are rate-limited; very large libraries take a while
   (pause/stop are supported, and a run can be re-pressed to continue
   improving the library).
-- Debug APK only; no Play Store signing yet.
+- No Play Store signing; CI signs the release APK with the stable
+  password-protected keystore in `keystore/` (password + alias in
+  repository secrets) so OTA updates install over previous signed builds
+  (see *OTA updates*). The one-time switch from an old debug-signed
+  install may need an uninstall first.
+- OTA needs the GitHub repository/releases public (it is, since 2026-12-16).
 
 ## Credits
 
