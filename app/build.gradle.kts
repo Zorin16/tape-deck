@@ -4,6 +4,14 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Stable release signing for OTA updates: Android only installs an update
+// over an existing app when both APKs share the same signing key, so CI
+// decodes one long-lived keystore from repository secrets and passes it in
+// via environment variables. Nothing secret lives in this repo. When
+// KEYSTORE_PATH is unset (local builds), release stays unsigned and debug
+// builds keep working exactly as before.
+val keystorePath: String? = System.getenv("KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+
 android {
     namespace = "app.tapedeck"
     compileSdk = 35
@@ -12,12 +20,27 @@ android {
         applicationId = "app.tapedeck"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "1.1.0"
+    }
+
+    signingConfigs {
+        create("release") {
+            if (keystorePath != null) {
+                storeFile = file(keystorePath)
+                storePassword = System.getenv("KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("KEY_ALIAS")
+                keyPassword = System.getenv("KEY_PASSWORD")
+                storeType = "pkcs12"
+            }
+        }
     }
 
     buildTypes {
         release {
+            if (keystorePath != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
@@ -31,6 +54,9 @@ android {
     }
     buildFeatures {
         compose = true
+        // OTA updater compares BuildConfig.VERSION_NAME with the latest
+        // GitHub Release tag (v<versionName>).
+        buildConfig = true
     }
     packaging {
         resources {
