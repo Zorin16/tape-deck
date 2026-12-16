@@ -3,6 +3,9 @@ package app.tapedeck.ui
 import android.media.MediaPlayer
 import android.net.Uri
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,18 +27,28 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Folder
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -57,6 +70,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -65,6 +79,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.tapedeck.BuildConfig
+import app.tapedeck.R
 import app.tapedeck.core.Lrc
 import app.tapedeck.data.FlagReason
 import app.tapedeck.data.LogEntry
@@ -125,11 +141,15 @@ fun formatSize(bytes: Long): String =
     else "${bytes / 1000} KB"
 
 /* ------------------------------------------------------------------ */
-/* Library — all your music + the one big RUN button                   */
+/* Library — all your music, folders, selection + the RUN button       */
 /* ------------------------------------------------------------------ */
 
 private enum class LibraryFilter(val label: String) {
     ALL("All"), PHONE("Phone"), SD_CARD("SD card"), UNKNOWN("Unknown artist"),
+}
+
+private enum class LibraryView(val label: String) {
+    SONGS("Songs"), FOLDERS("Folders"),
 }
 
 @Composable
@@ -137,12 +157,23 @@ fun LibraryScreen(
     songs: List<SongFile>,
     scanning: Boolean,
     hasPermission: Boolean,
+    updateState: TapeDeckViewModel.UpdateUiState,
     onRequestPermission: () -> Unit,
     onRescan: () -> Unit,
     onRun: () -> Unit,
+    onRunSongs: (List<SongFile>, String) -> Unit,
+    onFixSong: (SongFile) -> Unit,
     onSongClick: (SongFile) -> Unit,
+    onCheckUpdates: () -> Unit,
+    onDownloadUpdate: (app.tapedeck.net.UpdateInfo) -> Unit,
+    onDismissUpdate: () -> Unit,
 ) {
     var filter by remember { mutableStateOf(LibraryFilter.ALL) }
+    var view by remember { mutableStateOf(LibraryView.SONGS) }
+    var selecting by remember { mutableStateOf(false) }
+    var selectedIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var expandedFolder by remember { mutableStateOf<String?>(null) }
+
     val visible = remember(songs, filter) {
         when (filter) {
             LibraryFilter.ALL -> songs
@@ -153,13 +184,36 @@ fun LibraryScreen(
             }
         }
     }
+    val folders = remember(visible) {
+        visible.groupBy { it.folderKey }
+            .map { (_, folderSongs) -> folderSongs.first().folderLabel to folderSongs }
+            .sortedByDescending { it.second.size }
+    }
+    val selectedSongs = remember(songs, selectedIds) {
+        songs.filter { it.id in selectedIds }
+    }
+
+    fun toggleSelected(song: SongFile) {
+        selectedIds = if (song.id in selectedIds) {
+            selectedIds - song.id
+        } else {
+            selectedIds + song.id
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(16.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            CassetteMark()
+            Image(
+                painter = painterResource(R.drawable.ic_tapedeck_logo),
+                contentDescription = "TapeDeck logo",
+                modifier = Modifier.size(46.dp).clip(RoundedCornerShape(10.dp)),
+            )
             Spacer(Modifier.width(10.dp))
-            Text("TapeDeck", style = MaterialTheme.typography.headlineMedium)
+            Column {
+                Text("TapeDeck", style = MaterialTheme.typography.headlineMedium)
+                MonoLabel("v${BuildConfig.VERSION_NAME} · press run")
+            }
         }
         Spacer(Modifier.height(14.dp))
         Text("All your music", style = MaterialTheme.typography.headlineLarge)
@@ -167,7 +221,7 @@ fun LibraryScreen(
             when {
                 !hasPermission -> "TapeDeck needs permission to see your songs."
                 scanning -> "Scanning phone + SD card…"
-                else -> "${songs.size} songs found · ${songs.count { it.onSdCard }} on SD card"
+                else -> "${songs.size} songs found · ${songs.count { it.onSdCard }} on SD card · ${folders.size} folders"
             },
             color = TapeColors.InkSoft,
             style = MaterialTheme.typography.bodyMedium,
@@ -186,6 +240,29 @@ fun LibraryScreen(
             Spacer(Modifier.height(12.dp))
         }
 
+        // Songs | Folders, plus multi-select toggle.
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            LibraryView.entries.forEach { v ->
+                FilterChip(
+                    selected = view == v,
+                    onClick = { view = v },
+                    label = { Text(v.label) },
+                )
+            }
+            Spacer(Modifier.weight(1f))
+            if (view == LibraryView.SONGS && visible.isNotEmpty()) {
+                OutlinedButton(onClick = {
+                    selecting = !selecting
+                    if (!selecting) selectedIds = emptySet()
+                }) {
+                    Text(if (selecting) "Cancel select" else "Select songs")
+                }
+            }
+        }
+        Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             LibraryFilter.entries.forEach { f ->
                 FilterChip(
@@ -193,6 +270,27 @@ fun LibraryScreen(
                     onClick = { filter = f },
                     label = { Text(f.label) },
                 )
+            }
+        }
+
+        if (selecting) {
+            Spacer(Modifier.height(8.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    "${selectedSongs.size} selected",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = TapeColors.Record,
+                )
+                Spacer(Modifier.weight(1f))
+                OutlinedButton(onClick = { selectedIds = visible.map { it.id }.toSet() }) {
+                    Text("Select all")
+                }
+                OutlinedButton(onClick = { selectedIds = emptySet() }) {
+                    Text("None")
+                }
             }
         }
         Spacer(Modifier.height(8.dp))
@@ -212,45 +310,143 @@ fun LibraryScreen(
                     color = TapeColors.InkSoft,
                     modifier = Modifier.align(Alignment.Center).padding(24.dp),
                 )
+                view == LibraryView.FOLDERS -> LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(folders, key = { it.first }) { (label, folderSongs) ->
+                        FolderCard(
+                            label = label,
+                            folderSongs = folderSongs,
+                            expanded = expandedFolder == label,
+                            onToggle = {
+                                expandedFolder = if (expandedFolder == label) null else label
+                            },
+                            onRunFolder = {
+                                onRunSongs(folderSongs, "Folder · $label")
+                            },
+                            onSongClick = onSongClick,
+                            onFixSong = onFixSong,
+                        )
+                    }
+                    item { Spacer(Modifier.height(8.dp)) }
+                }
                 else -> LazyColumn(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(visible, key = { it.id }) { song ->
-                        SongRow(song) { onSongClick(song) }
+                        SongRow(
+                            song = song,
+                            selecting = selecting,
+                            selected = song.id in selectedIds,
+                            onClick = {
+                                if (selecting) toggleSelected(song) else onSongClick(song)
+                            },
+                            onLongClick = {
+                                if (!selecting) {
+                                    selecting = true
+                                    selectedIds = setOf(song.id)
+                                }
+                            },
+                            onToggleSelect = { toggleSelected(song) },
+                            onFixSong = { onFixSong(song) },
+                            onPlay = { onSongClick(song) },
+                        )
                     }
                     item { Spacer(Modifier.height(8.dp)) }
                 }
             }
         }
 
-        // The one big honest button.
-        Button(
-            onClick = onRun,
-            enabled = hasPermission && songs.isNotEmpty() && !scanning,
-            colors = ButtonDefaults.buttonColors(containerColor = TapeColors.Record),
-            modifier = Modifier.fillMaxWidth().height(62.dp),
-            shape = RoundedCornerShape(16.dp),
-        ) {
-            Icon(Icons.Filled.PlayArrow, contentDescription = null)
-            Spacer(Modifier.width(8.dp))
-            Text("RUN — Arrange my library", fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
+        // The one big honest button — scoped to the selection when selecting.
+        if (selecting) {
+            Button(
+                onClick = {
+                    onRunSongs(
+                        selectedSongs,
+                        "Selected songs (${selectedSongs.size})",
+                    )
+                },
+                enabled = selectedSongs.isNotEmpty() && !scanning,
+                colors = ButtonDefaults.buttonColors(containerColor = TapeColors.Record),
+                modifier = Modifier.fillMaxWidth().height(62.dp),
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    "RUN selected (${selectedSongs.size})",
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 17.sp,
+                )
+            }
+        } else {
+            Button(
+                onClick = onRun,
+                enabled = hasPermission && songs.isNotEmpty() && !scanning,
+                colors = ButtonDefaults.buttonColors(containerColor = TapeColors.Record),
+                modifier = Modifier.fillMaxWidth().height(62.dp),
+                shape = RoundedCornerShape(16.dp),
+            ) {
+                Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                Spacer(Modifier.width(8.dp))
+                Text("RUN — Arrange my library", fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
+            }
         }
         Text(
-            "Art · Lyrics · Tags · Embed — automatic, one song at a time",
+            "Whole library, one song, selected songs, or a whole folder — " +
+                "art · lyrics · tags · embed, automatic",
             style = MaterialTheme.typography.labelSmall,
             color = TapeColors.InkSoft,
             modifier = Modifier.padding(vertical = 8.dp),
         )
-        OutlinedButton(onClick = onRescan, modifier = Modifier.fillMaxWidth()) {
-            Text("Rescan")
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            OutlinedButton(onClick = onRescan, modifier = Modifier.weight(1f)) {
+                Text("Rescan")
+            }
+            OutlinedButton(
+                onClick = onCheckUpdates,
+                enabled = updateState !is TapeDeckViewModel.UpdateUiState.Checking &&
+                    updateState !is TapeDeckViewModel.UpdateUiState.Downloading,
+                modifier = Modifier.weight(1f),
+            ) {
+                Text(
+                    if (updateState is TapeDeckViewModel.UpdateUiState.Checking) {
+                        "Checking…"
+                    } else {
+                        "Check for updates"
+                    },
+                )
+            }
         }
         Spacer(Modifier.height(12.dp))
     }
+
+    UpdateDialog(
+        state = updateState,
+        onDownload = onDownloadUpdate,
+        onDismiss = onDismissUpdate,
+    )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SongRow(song: SongFile, onClick: () -> Unit) {
+private fun SongRow(
+    song: SongFile,
+    selecting: Boolean = false,
+    selected: Boolean = false,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
+    onToggleSelect: () -> Unit = {},
+    onFixSong: () -> Unit = {},
+    onPlay: () -> Unit = onClick,
+) {
+    var menuOpen by remember { mutableStateOf(false) }
     Card(
-        modifier = Modifier.fillMaxWidth().clickable { onClick() }
-            .border(1.dp, TapeColors.Line, RoundedCornerShape(14.dp)),
+        modifier = Modifier.fillMaxWidth()
+            .combinedClickable(onClick = onClick, onLongClick = onLongClick)
+            .border(
+                if (selected) 2.dp else 1.dp,
+                if (selected) TapeColors.Record else TapeColors.Line,
+                RoundedCornerShape(14.dp),
+            ),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = TapeColors.PaperCard),
     ) {
@@ -258,6 +454,13 @@ private fun SongRow(song: SongFile, onClick: () -> Unit) {
             modifier = Modifier.padding(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            if (selecting) {
+                Checkbox(
+                    checked = selected,
+                    onCheckedChange = { onToggleSelect() },
+                    colors = CheckboxDefaults.colors(checkedColor = TapeColors.Record),
+                )
+            }
             // Blank cassette label where a cover should be.
             Box(
                 modifier = Modifier.size(48.dp)
@@ -301,7 +504,264 @@ private fun SongRow(song: SongFile, onClick: () -> Unit) {
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            if (!selecting) {
+                Box {
+                    IconButton(onClick = { menuOpen = true }) {
+                        Icon(Icons.Filled.MoreVert, contentDescription = "Song options")
+                    }
+                    DropdownMenu(
+                        expanded = menuOpen,
+                        onDismissRequest = { menuOpen = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Fix this song") },
+                            onClick = {
+                                menuOpen = false
+                                onFixSong()
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("Play") },
+                            onClick = {
+                                menuOpen = false
+                                onPlay()
+                            },
+                        )
+                    }
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun FolderCard(
+    label: String,
+    folderSongs: List<SongFile>,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onRunFolder: () -> Unit,
+    onSongClick: (SongFile) -> Unit,
+    onFixSong: (SongFile) -> Unit,
+) {
+    val first = folderSongs.first()
+    Card(
+        modifier = Modifier.fillMaxWidth()
+            .border(1.dp, TapeColors.Line, RoundedCornerShape(14.dp)),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = TapeColors.PaperCard),
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().clickable { onToggle() },
+            ) {
+                Icon(
+                    Icons.Filled.Folder,
+                    contentDescription = null,
+                    tint = TapeColors.Record,
+                    modifier = Modifier.size(34.dp),
+                )
+                Spacer(Modifier.width(12.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        first.folderName,
+                        style = MaterialTheme.typography.titleMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        "$label · ${folderSongs.size} songs",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = TapeColors.InkSoft,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Icon(
+                    if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                    contentDescription = if (expanded) "Collapse folder" else "Show songs",
+                    tint = TapeColors.InkSoft,
+                )
+            }
+            Spacer(Modifier.height(10.dp))
+            Button(
+                onClick = onRunFolder,
+                colors = ButtonDefaults.buttonColors(containerColor = TapeColors.Record),
+                modifier = Modifier.fillMaxWidth().height(48.dp),
+                shape = RoundedCornerShape(12.dp),
+            ) {
+                Icon(Icons.Filled.PlayArrow, contentDescription = null)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    "Run folder (${folderSongs.size} songs)",
+                    fontWeight = FontWeight.Bold,
+                )
+            }
+            if (expanded) {
+                Spacer(Modifier.height(10.dp))
+                folderSongs.forEach { song ->
+                    SongRow(
+                        song = song,
+                        onClick = { onSongClick(song) },
+                        onFixSong = { onFixSong(song) },
+                        onPlay = { onSongClick(song) },
+                    )
+                    Spacer(Modifier.height(8.dp))
+                }
+            }
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* OTA update dialog — same J-card, no nagging                         */
+/* ------------------------------------------------------------------ */
+
+@Composable
+fun UpdateDialog(
+    state: TapeDeckViewModel.UpdateUiState,
+    onDownload: (app.tapedeck.net.UpdateInfo) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val context = LocalContext.current
+    when (state) {
+        is TapeDeckViewModel.UpdateUiState.Available -> {
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                containerColor = TapeColors.PaperCard,
+                title = { Text("TapeDeck ${state.info.version} is ready") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MonoLabel("You're on v${BuildConfig.VERSION_NAME}")
+                        if (state.info.sizeBytes > 0) {
+                            Text(
+                                "Download ${formatSize(state.info.sizeBytes)} from GitHub Releases.",
+                                color = TapeColors.InkSoft,
+                            )
+                        }
+                        if (state.info.notes.isNotBlank()) {
+                            Text(
+                                state.info.notes.take(600),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TapeColors.InkSoft,
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { onDownload(state.info) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = TapeColors.Record,
+                        ),
+                    ) { Text("Download update") }
+                },
+                dismissButton = {
+                    OutlinedButton(onClick = onDismiss) { Text("Later") }
+                },
+            )
+        }
+        is TapeDeckViewModel.UpdateUiState.Downloading -> {
+            AlertDialog(
+                onDismissRequest = {},
+                containerColor = TapeColors.PaperCard,
+                title = { Text("Downloading TapeDeck ${state.info.version}…") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        LinearProgressIndicator(
+                            progress = { state.progress },
+                            modifier = Modifier.fillMaxWidth().height(6.dp)
+                                .clip(RoundedCornerShape(3.dp)),
+                            color = TapeColors.Record,
+                            trackColor = TapeColors.Line,
+                        )
+                        Text(
+                            "${(state.progress * 100).toInt()}% — keep TapeDeck open.",
+                            color = TapeColors.InkSoft,
+                        )
+                    }
+                },
+                confirmButton = {},
+            )
+        }
+        is TapeDeckViewModel.UpdateUiState.ReadyToInstall -> {
+            val canInstall = app.tapedeck.net.Updater.canInstall(context)
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                containerColor = TapeColors.PaperCard,
+                title = { Text("Update downloaded") },
+                text = {
+                    Text(
+                        if (canInstall) {
+                            "TapeDeck ${state.info.version} is ready. Android will " +
+                                "ask you to confirm the install — your library and " +
+                                "backups stay exactly where they are."
+                        } else {
+                            "TapeDeck ${state.info.version} is downloaded, but Android " +
+                                "needs your permission to install updates from TapeDeck. " +
+                                "Allow it on the next screen, then tap Install again."
+                        },
+                        color = TapeColors.InkSoft,
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            if (canInstall) {
+                                app.tapedeck.net.Updater.install(context, state.apk)
+                            } else {
+                                app.tapedeck.net.Updater.requestInstallPermission(context)
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = TapeColors.Record,
+                        ),
+                    ) { Text(if (canInstall) "Install update" else "Allow installs") }
+                },
+                dismissButton = {
+                    OutlinedButton(onClick = onDismiss) { Text("Later") }
+                },
+            )
+        }
+        TapeDeckViewModel.UpdateUiState.UpToDate -> {
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                containerColor = TapeColors.PaperCard,
+                title = { Text("You're up to date") },
+                text = {
+                    Text(
+                        "TapeDeck v${BuildConfig.VERSION_NAME} is the latest release.",
+                        color = TapeColors.InkSoft,
+                    )
+                },
+                confirmButton = {
+                    Button(
+                        onClick = onDismiss,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = TapeColors.Record,
+                        ),
+                    ) { Text("Good") }
+                },
+            )
+        }
+        is TapeDeckViewModel.UpdateUiState.Failed -> {
+            AlertDialog(
+                onDismissRequest = onDismiss,
+                containerColor = TapeColors.PaperCard,
+                title = { Text("Update check") },
+                text = { Text(state.message, color = TapeColors.InkSoft) },
+                confirmButton = {
+                    Button(
+                        onClick = onDismiss,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = TapeColors.Record,
+                        ),
+                    ) { Text("OK") }
+                },
+            )
+        }
+        else -> Unit
     }
 }
 
@@ -324,7 +784,7 @@ fun RunningScreen(
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Spacer(Modifier.height(16.dp))
-        MonoLabel("TapeDeck · Run")
+        MonoLabel("TapeDeck · Run · ${state.scopeLabel}")
         Text(
             when (state.phase) {
                 RunPhase.IDLE -> "Press Run.\nIt does the rest."
@@ -338,7 +798,8 @@ fun RunningScreen(
 
         if (state.phase == RunPhase.IDLE) {
             Text(
-                "TapeDeck takes each song one by one: identifies it, finds a " +
+                "Whole library, selected songs, one folder, or a single song — " +
+                    "TapeDeck takes each song one by one: identifies it, finds a " +
                     "verified high-resolution cover, embeds word-synced lyrics " +
                     "(or line-synced, or plain), and writes proper tags. " +
                     "Anything it is not confident about is skipped and " +
@@ -491,6 +952,7 @@ private fun ChecklistRow(label: String, done: Boolean?) {
 @Composable
 fun LogScreen(
     entries: List<LogEntry>,
+    scopeLabel: String = "Whole library",
     undoMessage: String?,
     onUndo: () -> Unit,
     onSongClick: (SongFile) -> Unit,
@@ -501,8 +963,8 @@ fun LogScreen(
 
     Column(modifier = Modifier.fillMaxSize().padding(horizontal = 20.dp)) {
         Spacer(Modifier.height(16.dp))
-        MonoLabel("TapeDeck · Result log")
-        Text("Done — result log", style = MaterialTheme.typography.headlineLarge)
+        MonoLabel("TapeDeck · Result log · $scopeLabel")
+        Text(if (entries.size == 1) "Song result" else "Done — result log", style = MaterialTheme.typography.headlineLarge)
         Spacer(Modifier.height(8.dp))
 
         if (entries.isEmpty()) {
