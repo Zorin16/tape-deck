@@ -1,7 +1,6 @@
 package app.tapedeck
 
 import android.Manifest
-import android.app.Activity
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -25,11 +24,15 @@ import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import app.tapedeck.data.SongFile
 import app.tapedeck.ui.LibraryScreen
 import app.tapedeck.ui.LogScreen
 import app.tapedeck.ui.PlayerScreen
@@ -61,6 +64,7 @@ class MainActivity : ComponentActivity() {
                 val tab by viewModel.tab.collectAsState()
                 val selectedSong by viewModel.selectedSong.collectAsState()
                 val undoMessage by viewModel.undoMessage.collectAsState()
+                val updateState by viewModel.updateState.collectAsState()
 
                 val permissionLauncher = rememberLauncherForActivityResult(
                     ActivityResultContracts.RequestPermission(),
@@ -70,24 +74,33 @@ class MainActivity : ComponentActivity() {
                 // back into the library files during a Run. If the user
                 // declines, the run still happens and unwritable songs are
                 // flagged in the log instead of failing silently.
-                val writeConsentLauncher = rememberLauncherForActivityResult(
-                    ActivityResultContracts.StartIntentSenderForResult(),
-                ) { result ->
-                    if (result.resultCode == Activity.RESULT_OK) {
-                        viewModel.pressRun()
-                    } else {
-                        viewModel.pressRun()
-                    }
+                // The run waiting on write consent: whole library, a
+                // selection, a folder, or one song.
+                var pendingRun by remember {
+                    mutableStateOf<Pair<List<SongFile>, String>?>(null)
                 }
 
-                fun startRunWithConsent() {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && songs.isNotEmpty()) {
+                val writeConsentLauncher = rememberLauncherForActivityResult(
+                    ActivityResultContracts.StartIntentSenderForResult(),
+                ) {
+                    // Granted or declined, the run happens; unwritable
+                    // songs are flagged in the log instead of failing silently.
+                    pendingRun?.let { (runSongs, label) ->
+                        viewModel.pressRun(runSongs, label)
+                    }
+                    pendingRun = null
+                }
+
+                fun startRunWithConsent(runSongs: List<SongFile>, label: String) {
+                    if (runSongs.isEmpty()) return
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                         try {
-                            val uris = songs.map { Uri.parse(it.uri) }
+                            val uris = runSongs.map { Uri.parse(it.uri) }
                             val pendingIntent = MediaStore.createWriteRequest(
                                 contentResolver,
                                 uris,
                             )
+                            pendingRun = runSongs to label
                             writeConsentLauncher.launch(
                                 IntentSenderRequest.Builder(pendingIntent.intentSender).build(),
                             )
@@ -96,7 +109,7 @@ class MainActivity : ComponentActivity() {
                             // Fall through and run anyway; failures get logged.
                         }
                     }
-                    viewModel.pressRun()
+                    viewModel.pressRun(runSongs, label)
                 }
 
                 LaunchedEffect(Unit) {
@@ -147,17 +160,27 @@ class MainActivity : ComponentActivity() {
                                 songs = songs,
                                 scanning = scanning,
                                 hasPermission = hasPermission,
+                                updateState = updateState,
                                 onRequestPermission = {
                                     permissionLauncher.launch(audioPermission)
                                 },
                                 onRescan = { viewModel.scan() },
-                                onRun = { startRunWithConsent() },
+                                onRun = { startRunWithConsent(songs, "Whole library") },
+                                onRunSongs = { runSongs, label ->
+                                    startRunWithConsent(runSongs, label)
+                                },
+                                onFixSong = { song ->
+                                    startRunWithConsent(listOf(song), "Single song")
+                                },
                                 onSongClick = { viewModel.playSong(it) },
+                                onCheckUpdates = { viewModel.checkForUpdates(manual = true) },
+                                onDownloadUpdate = { viewModel.downloadUpdate(it) },
+                                onDismissUpdate = { viewModel.dismissUpdate() },
                             )
                             TapeTab.RUN -> RunningScreen(
                                 state = runState,
                                 songCount = songs.size,
-                                onRun = { startRunWithConsent() },
+                                onRun = { startRunWithConsent(songs, "Whole library") },
                                 onPause = { viewModel.pauseRun() },
                                 onResume = { viewModel.resumeRun() },
                                 onStop = { viewModel.stopRun() },
@@ -165,6 +188,7 @@ class MainActivity : ComponentActivity() {
                             )
                             TapeTab.LOG -> LogScreen(
                                 entries = log,
+                                scopeLabel = runState.scopeLabel,
                                 undoMessage = undoMessage,
                                 onUndo = { viewModel.undoLastRun() },
                                 onSongClick = { viewModel.playSong(it) },
