@@ -51,13 +51,26 @@ class RunEngine(private val context: Context) {
 
     val isRunning: Boolean get() = job?.isActive == true
 
-    fun start(scope: CoroutineScope, songs: List<SongFile>) {
+    /**
+     * Runs the pipeline over [songs] one by one. The same engine serves the
+     * whole library, a single song, a user selection, and a whole folder —
+     * [scopeLabel] just says which, for the Running/Log screens.
+     */
+    fun start(
+        scope: CoroutineScope,
+        songs: List<SongFile>,
+        scopeLabel: String = "Whole library",
+    ) {
         if (isRunning || songs.isEmpty()) return
         pauseRequested = false
         stopRequested = false
         _log.value = emptyList()
         val runId = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
-        _state.value = RunState(phase = RunPhase.RUNNING, total = songs.size)
+        _state.value = RunState(
+            phase = RunPhase.RUNNING,
+            scopeLabel = scopeLabel,
+            total = songs.size,
+        )
 
         job = scope.launch(Dispatchers.Default) {
             val backups = mutableListOf<RunStore.BackupRecord>()
