@@ -3,7 +3,12 @@ name: Build TapeDeck APK
 on:
   push:
     branches: [ main, master ]
+    tags: [ 'v*' ]
   workflow_dispatch:
+
+# Creating/updating the GitHub Release that the in-app OTA updater reads.
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -29,12 +34,91 @@ jobs:
       - name: Generate Gradle wrapper
         run: gradle wrapper --gradle-version 8.9
 
-      - name: Build debug APK
-        run: ./gradlew assembleDebug --stacktrace
+      # Stable signing key for OTA: Android refuses to install an update
+      # signed with a different key than the installed app, and each
+      # Actions runner would otherwise generate a fresh debug key. The
+      # long-lived keystore is a password-protected PKCS12 file committed
+      # at keystore/tapedeck-release.p12; only its strong random password
+      # and alias live in repository secrets (never commit the password).
+      # If the secrets or the keystore file are absent the build falls
+      # back to the debug APK below.
+      - name: Configure signing keystore (if secrets present)
+        id: signing
+        env:
+          TAPEDECK_KEYSTORE_PASSWORD: ${{ secrets.TAPEDECK_KEYSTORE_PASSWORD }}
+          TAPEDECK_KEY_ALIAS: ${{ secrets.TAPEDECK_KEY_ALIAS }}
+        run: |
+          if [ -n "$TAPEDECK_KEYSTORE_PASSWORD" ] \
+             && [ -n "$TAPEDECK_KEY_ALIAS" ] \
+             && [ -f "$GITHUB_WORKSPACE/keystore/tapedeck-release.p12" ]; then
+            {
+              echo "KEYSTORE_PATH=$GITHUB_WORKSPACE/keystore/tapedeck-release.p12"
+              echo "KEYSTORE_PASSWORD=$TAPEDECK_KEYSTORE_PASSWORD"
+              echo "KEY_ALIAS=$TAPEDECK_KEY_ALIAS"
+              # PKCS12 uses a single password for store and key.
+              echo "KEY_PASSWORD=$TAPEDECK_KEYSTORE_PASSWORD"
+            } >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Signing secrets present; building signed release APK."
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "Signing secrets or keystore file absent; building debug APK."
+          fi
+
+      - name: Build APK
+        run: |
+          if [ -n "$KEYSTORE_PATH" ]; then
+            ./gradlew assembleRelease --stacktrace
+          else
+            ./gradlew assembleDebug --stacktrace
+          fi
+
+      # OTA convention: release tag v<versionName>, asset
+      # TapeDeck-v<versionName>.apk. The app compares the tag against its
+      # own versionName, so bump versionName in app/build.gradle.kts for
+      # every release you want phones to pick up.
+      - name: Read version and stage APK
+        id: version
+        env:
+          SIGNED: ${{ steps.signing.outputs.signed }}
+        run: |
+          VERSION=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts | head -1)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          if [ "$SIGNED" = "true" ]; then
+            # The Release asset is the signed release APK so OTA updates
+            # install over previous signed builds.
+            cp app/build/outputs/apk/release/app-release.apk "TapeDeck-v${VERSION}.apk"
+          else
+            cp app/build/outputs/apk/debug/app-debug.apk "TapeDeck-v${VERSION}.apk"
+          fi
+          ls -lh "TapeDeck-v${VERSION}.apk"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: TapeDeck-debug-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          path: TapeDeck-v${{ steps.version.outputs.version }}.apk
           if-no-files-found: error
+
+      # Create the release if it does not exist, otherwise refresh its
+      # notes and replace the APK asset (--clobber). Re-running a build of
+      # the same version therefore never fails on "release already exists".
+      - name: Publish GitHub Release (OTA source)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          TAG="v${VERSION}"
+          APK="TapeDeck-v${VERSION}.apk"
+          NOTES="TapeDeck ${VERSION} — press Run, it does the rest.
+
+          Install the APK below, or update from inside TapeDeck
+          (Library → Check for updates)."
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "TapeDeck ${VERSION}" --notes "$NOTES"
+            gh release upload "$TAG" "$APK" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" "$APK" --repo "$GITHUB_REPOSITORY" \
+              --title "TapeDeck ${VERSION}" --notes "$NOTES"
+          fi
