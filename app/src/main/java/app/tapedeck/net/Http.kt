@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit
  */
 object Http {
 
-    const val USER_AGENT = "TapeDeck/0.1.0 (Android; personal music library organizer)"
+    const val USER_AGENT = "TapeDeck/1.1.0 (Android; personal music library organizer)"
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
