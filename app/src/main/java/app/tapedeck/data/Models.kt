@@ -23,6 +23,30 @@ data class SongFile(
     val label: String
         get() = title?.takeIf { it.isNotBlank() }
             ?: displayName.substringBeforeLast('.')
+
+    /**
+     * Folder this song lives in, for the Folders view / "Run folder".
+     * Derived from MediaStore RELATIVE_PATH (e.g. "Music/Old Songs/"),
+     * prefixed with the volume so phone and SD-card folders with the same
+     * path stay separate. Null/blank paths (old Android) group together.
+     */
+    val folderKey: String
+        get() = (if (onSdCard) "sd:" else "phone:") +
+            (relativePath?.trim('/')?.takeIf { it.isNotBlank() } ?: "")
+
+    /** Human folder label, e.g. "SD card · Music/Old Songs". */
+    val folderLabel: String
+        get() {
+            val path = relativePath?.trim('/')?.takeIf { it.isNotBlank() }
+            val volume = if (onSdCard) "SD card" else "Phone"
+            return if (path == null) "$volume · (root / unknown folder)"
+            else "$volume · $path"
+        }
+
+    /** Just the folder's own name, e.g. "Old Songs". */
+    val folderName: String
+        get() = relativePath?.trim('/')?.substringAfterLast('/')
+            ?.takeIf { it.isNotBlank() } ?: "Unknown folder"
 }
 
 /** A catalogue match for a [SongFile], scored 0..100 by [app.tapedeck.core.Matcher]. */
@@ -109,6 +133,8 @@ enum class RunPhase { IDLE, RUNNING, PAUSED, DONE, STOPPED }
 
 data class RunState(
     val phase: RunPhase = RunPhase.IDLE,
+    /** What this run covers: "Whole library", "Selected songs", a folder, one song. */
+    val scopeLabel: String = "Whole library",
     val index: Int = 0,
     val total: Int = 0,
     val current: SongFile? = null,
